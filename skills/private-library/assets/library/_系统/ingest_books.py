@@ -474,25 +474,58 @@ def clean_pdf_page_text(raw: str) -> str:
     return "\n".join(lines).strip()
 
 
-def convert_pdf(pdf_path: Path) -> dict:
-    meta_title, meta_author, pages, engine = extract_pdf_pages(pdf_path)
-    cleaned_pages = [clean_pdf_page_text(p) for p in pages]
+def convert_pdf(pdf_path: Path, ocr_engine: str = "auto") -> dict:
     from metadata_quality import pdf_text_issue
-    issue = pdf_text_issue(cleaned_pages)
-    if issue:
-        raise RuntimeError(f'{issue}，本机 OCR 尚未完成；不可将其当作完整正文入库')
-    joined = "\n\n".join(p for p in cleaned_pages if p)
-    non_ws = len(re.sub(r"\s+", "", joined))
-    if non_ws < 30:
-        raise RuntimeError(
-            f"PDF（{pdf_path.name}）几乎没有可提取文字层，可能是纯图片扫描版。"
-            "建议先用 MinerU / Marker 或 macOS OCR 补齐文字层后再入库。"
-        )
-    fallback_title, fallback_author = parse_title_author_from_stem(pdf_path.stem)
-    title = (meta_title or "").strip() or fallback_title
-    author = (meta_author or "").strip() or fallback_author
     from chapter_structure import split_pdf_pages
     from pdf_reflow import reflow_pdf_chapter, label_front_matter_and_body
+    import ocr_backend
+
+    fallback_title, fallback_author = parse_title_author_from_stem(pdf_path.stem)
+    explicit_ocr = (ocr_engine or "auto").strip().lower() in ("mineru", "marker", "vision", "mistral")
+
+    meta_title, meta_author, pages, engine = ("", "", [], "")
+    cleaned_pages = []
+    need_ocr = explicit_ocr
+    issue = ""
+
+    if not explicit_ocr:
+        meta_title, meta_author, pages, engine = extract_pdf_pages(pdf_path)
+        cleaned_pages = [clean_pdf_page_text(p) for p in pages]
+        issue = pdf_text_issue(cleaned_pages) or ""
+        joined = "\n\n".join(p for p in cleaned_pages if p)
+        if issue or len(re.sub(r"\s+", "", joined)) < 30:
+            need_ocr = True
+
+    title = (meta_title or "").strip() or fallback_title
+    author = (meta_author or "").strip() or fallback_author
+
+    if need_ocr:
+        chosen = ocr_backend.resolve_engine(ocr_engine)
+        if not chosen:
+            hint = issue or f"PDF（{pdf_path.name}）几乎没有可提取文字层，可能是纯图片扫描版"
+            raise RuntimeError(
+                f"{hint}；未检测到可用 OCR 引擎。"
+                "建议安装 MinerU（pip install -U mineru）或 Marker（pip install marker-pdf），"
+                "或配置 MISTRAL_API_KEY 并使用 --ocr mistral。"
+            )
+        ocr_res = ocr_backend.ocr_pdf(pdf_path, engine=chosen)
+        if ocr_res["mode"] == "markdown":
+            raw_chaps = ocr_backend.split_markdown_by_headings(ocr_res["content"], fallback_title=title)
+            if len(raw_chaps) == 1 and len(raw_chaps[0][1]) > 12000:
+                raw_chaps = split_text_into_chapters(raw_chaps[0][1])
+            chapters = label_front_matter_and_body(raw_chaps)
+            return {
+                "title": title,
+                "author": author,
+                "publisher": "",
+                "language": "zh",
+                "source_format": ocr_res["source_format"],
+                "chapters": chapters,
+                "chapter_structure": {"method": f"ocr_{chosen}_markdown", "reflowed": True},
+            }
+        cleaned_pages = [clean_pdf_page_text(p) for p in ocr_res["content"]]
+        engine = ocr_res["source_format"].replace("PDF (", "").rstrip(")")
+
     chapters, structure = split_pdf_pages(pdf_path, cleaned_pages)
     # 对每章执行 PDF/OCR 智能重排（去页眉、合并硬断行、提升章内小节）并标注前页/正文起止
     reflowed = []
@@ -669,7 +702,7 @@ def find_existing_book_meta(src_path: Path):
     return None
 
 
-def ingest_single_book(src_path: Path, force: bool = False, category_hint: str = "") -> dict:
+def ingest_single_book(src_path: Path, force: bool = False, category_hint: str = "", ocr_engine: str = "auto") -> dict:
     src_path = src_path.resolve()
     if getattr(src_path.stat(), "st_flags", 0) & 0x40000000:
         raise RuntimeError("原书为云端占位文件，请先下载到本机后再入库")
@@ -687,7 +720,7 @@ def ingest_single_book(src_path: Path, force: bool = False, category_hint: str =
     elif ext == ".txt":
         data = convert_txt(src_path)
     elif ext == ".pdf":
-        data = convert_pdf(src_path)
+        data = convert_pdf(src_path, ocr_engine=ocr_engine)
     elif ext in CALIBRE_EXTS:
         data = convert_kindle(src_path)
     else:
@@ -705,7 +738,7 @@ def ingest_single_book(src_path: Path, force: bool = False, category_hint: str =
     }
 
 
-def ingest_all(target_paths=None, force: bool = False, quiet: bool = False) -> dict:
+def ingest_all(target_paths=None, force: bool = False, quiet: bool = False, ocr_engine: str = "auto") -> dict:
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
     MANUSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -736,7 +769,7 @@ def ingest_all(target_paths=None, force: bool = False, quiet: bool = False) -> d
 
     for src_path, hint in candidates:
         try:
-            res = ingest_single_book(src_path, force=force, category_hint=hint)
+            res = ingest_single_book(src_path, force=force, category_hint=hint, ocr_engine=ocr_engine)
             if res["status"] == "converted":
                 summary["converted"].append(res)
                 if not quiet:
@@ -766,8 +799,9 @@ def main():
     parser.add_argument("paths", nargs="*", help="可选：指定单本电子书或目录；留空则扫描 ../原书入库/")
     parser.add_argument("--force", action="store_true", help="强制重新转译已入库原书")
     parser.add_argument("--quiet", action="store_true", help="静默模式")
+    parser.add_argument("--ocr", default="auto", choices=["auto", "none", "vision", "marker", "mineru", "mistral"])
     args = parser.parse_args()
-    ingest_all(target_paths=args.paths or None, force=args.force, quiet=args.quiet)
+    ingest_all(target_paths=args.paths or None, force=args.force, quiet=args.quiet, ocr_engine=args.ocr)
 
 
 if __name__ == "__main__":

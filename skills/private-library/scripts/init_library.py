@@ -19,7 +19,7 @@ def main():
             saved=backup/rel;saved.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(dest,saved)
         dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,dest)
     for name in ['原书入库','书稿库','笔记卡片']:(root/name).mkdir(exist_ok=True)
-    marker.write_text(json.dumps({'application':'private-library','version':'1.0.0'},indent=2))
+    marker.write_text(json.dumps({'application':'private-library','version':'1.1.0'},indent=2))
     if a.demo:
         demo_meta=json.loads((SKILL/'assets/demo-books/manifest.json').read_text())
         for p in (SKILL/'assets/demo-books').iterdir():

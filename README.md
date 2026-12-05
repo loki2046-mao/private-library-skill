@@ -44,3 +44,7 @@ Skill 使用 [Agent Skills 通用格式](https://agentskills.io/specification)�
 原书、笔记、进度、个人路径、账户和真实书目记录均不在发布包中。外部翻译/百科链接会在点击后发送所选文字，AI 提示词由用户自行决定是否发送。书库不是公网多用户服务，不要直接开放端口。
 
 项目代码和原创示例采用 MIT；可选依赖遵循各自许可。[第三方说明](THIRD_PARTY.md)。
+
+## 可插拔 OCR（v1.1.0）
+
+两套本机选配：① Apple Vision 复用 macOS 框架，无额外模型下载；② Marker / MinerU 适合磁盘充裕的复杂版面需求。云端 Mistral 仅显式 `--ocr mistral` 且配置 Key 后上传。默认 auto 仅本地，不自动转云端，不做猜测式全局替换；保留原页校对侧车。[安装与运行说明](skills/private-library/references/ocr.md)。
